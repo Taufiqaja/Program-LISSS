@@ -1,0 +1,710 @@
+// ============================================================
+// LISSS - GOOGLE APPS SCRIPT BACKEND
+// Paste seluruh kode ini ke Google Apps Script
+// Deploy as Web App dengan akses "Anyone, even anonymous"
+// ============================================================
+
+const SHEET_ID = '194pXd1xeEYu8RoWglDnvEMgQRSusLyJlX5VldbZprj0';
+const PASSWORD_GURU = 'nilaiistimewa';
+
+// ═══════════════════════════════════════════════════════════
+//  MAIN HANDLERS - doGet & doPost
+// ═══════════════════════════════════════════════════════════
+
+function doGet(e) {
+  const action = e.parameter.action;
+  
+  try {
+    switch(action) {
+      case 'getConfig':
+        return respond({ 
+          password: PASSWORD_GURU,
+          sheetId: SHEET_ID,
+          timestamp: new Date().toISOString()
+        });
+      
+      case 'getSoalHariIni':
+        return respond(getSoalHariIni());
+      
+      case 'getAllSoal':
+        return respond(getAllSoal());
+      
+      case 'getAllDraft':
+        return respond(getAllDraft());
+      
+      case 'getInfo':
+        return respond(getInfo());
+      
+      case 'getRiwayat':
+        const nama = e.parameter.nama;
+        return respond(getRiwayat(nama));
+      
+      case 'getPeringkat':
+        const limit = parseInt(e.parameter.limit) || 10;
+        return respond(getPeringkat(limit));
+      
+      case 'getAllRiwayat':
+        return respond(getAllRiwayat());
+      
+      case 'checkSudahKerjakan':
+        const namaSiswa = e.parameter.nama;
+        const tanggal = e.parameter.tanggal;
+        return respond(checkSudahKerjakan(namaSiswa, tanggal));
+      
+      default:
+        return respond({ error: 'Action tidak dikenal' });
+    }
+  } catch(err) {
+    return respond({ error: err.toString(), stack: err.stack });
+  }
+}
+
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    const action = body.action;
+    
+    switch(action) {
+      // GURU ACTIONS
+      case 'loginGuru':
+        return respond(loginGuru(body.password));
+      
+      case 'saveSoal':
+        return respond(saveSoal(body));
+      
+      case 'saveDraft':
+        return respond(saveDraft(body));
+      
+      case 'deleteDraft':
+        return respond(deleteDraft(body.tanggal));
+      
+      case 'publishFromDraft':
+        return respond(publishFromDraft(body.tanggal));
+      
+      case 'saveInfo':
+        return respond(saveInfo(body.judul, body.isi));
+      
+      case 'deleteInfo':
+        return respond(deleteInfo());
+      
+      case 'resetData':
+        return respond(resetData());
+      
+      // SISWA ACTIONS
+      case 'submitJawaban':
+        return respond(submitJawaban(body));
+      
+      default:
+        return respond({ error: 'Action tidak dikenal' });
+    }
+  } catch(err) {
+    return respond({ error: err.toString(), stack: err.stack });
+  }
+}
+
+function respond(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  HELPER FUNCTIONS - Sheet Management
+// ═══════════════════════════════════════════════════════════
+
+function getSheet(name, headers = null) {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sheet = ss.getSheetByName(name);
+  
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    if (headers) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+      sheet.setFrozenRows(1);
+    }
+  }
+  
+  return sheet;
+}
+
+function formatDate(date) {
+  if (typeof date === 'string') return date;
+  if (date instanceof Date) return Utilities.formatDate(date, 'Asia/Jakarta', 'yyyy-MM-dd');
+  return '';
+}
+
+function getTodayDate() {
+  return Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd');
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GURU - LOGIN
+// ═══════════════════════════════════════════════════════════
+
+function loginGuru(password) {
+  if (password === PASSWORD_GURU) {
+    return { success: true, message: 'Login berhasil' };
+  }
+  return { success: false, message: 'Password salah' };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GURU - SOAL MANAGEMENT (Publikasi)
+// ═══════════════════════════════════════════════════════════
+
+function getAllSoal() {
+  const sheet = getSheet('Soal', [
+    'Tanggal', 'Soal', 'Gambar', 'OpsiA', 'OpsiB', 'OpsiC', 'OpsiD', 'OpsiE', 
+    'Kunci', 'Pembahasan', 'Created'
+  ]);
+  
+  const data = sheet.getDataRange().getValues();
+  const result = {};
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (!row[0]) continue;
+    
+    const tanggal = formatDate(row[0]);
+    result[tanggal] = {
+      soal: row[1] || '',
+      gambar: row[2] || '',
+      opsi: {
+        A: row[3] || '',
+        B: row[4] || '',
+        C: row[5] || '',
+        D: row[6] || '',
+        E: row[7] || ''
+      },
+      kunci: row[8] || '',
+      pembahasan: row[9] || '',
+      created: row[10] ? formatDate(row[10]) : ''
+    };
+  }
+  
+  return result;
+}
+
+function getSoalHariIni() {
+  const today = getTodayDate();
+  const allSoal = getAllSoal();
+  
+  if (allSoal[today]) {
+    return { 
+      exists: true, 
+      tanggal: today,
+      data: allSoal[today] 
+    };
+  }
+  
+  return { exists: false, tanggal: today };
+}
+
+function saveSoal(data) {
+  const sheet = getSheet('Soal', [
+    'Tanggal', 'Soal', 'Gambar', 'OpsiA', 'OpsiB', 'OpsiC', 'OpsiD', 'OpsiE', 
+    'Kunci', 'Pembahasan', 'Created'
+  ]);
+  
+  const tanggal = data.tanggal;
+  const s = data.data;
+  
+  // Check if date already exists
+  const dateCol = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues().flat();
+  const rowIndex = dateCol.findIndex(d => formatDate(d) === tanggal);
+  
+  const rowData = [
+    tanggal,
+    s.soal || '',
+    s.gambar || '',
+    s.opsi?.A || '',
+    s.opsi?.B || '',
+    s.opsi?.C || '',
+    s.opsi?.D || '',
+    s.opsi?.E || '',
+    s.kunci || '',
+    s.pembahasan || '',
+    new Date()
+  ];
+  
+  if (rowIndex >= 0) {
+    // Update existing
+    sheet.getRange(rowIndex + 2, 1, 1, 11).setValues([rowData]);
+  } else {
+    // Append new
+    sheet.appendRow(rowData);
+  }
+  
+  // Delete from draft if exists
+  deleteDraft(tanggal);
+  
+  return { success: true, message: 'Soal berhasil dipublikasikan' };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GURU - DRAFT MANAGEMENT
+// ═══════════════════════════════════════════════════════════
+
+function getAllDraft() {
+  const sheet = getSheet('Draft', [
+    'Tanggal', 'Soal', 'Gambar', 'OpsiA', 'OpsiB', 'OpsiC', 'OpsiD', 'OpsiE', 
+    'Kunci', 'Pembahasan', 'Created'
+  ]);
+  
+  const data = sheet.getDataRange().getValues();
+  const result = {};
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (!row[0]) continue;
+    
+    const tanggal = formatDate(row[0]);
+    result[tanggal] = {
+      soal: row[1] || '',
+      gambar: row[2] || '',
+      opsi: {
+        A: row[3] || '',
+        B: row[4] || '',
+        C: row[5] || '',
+        D: row[6] || '',
+        E: row[7] || ''
+      },
+      kunci: row[8] || '',
+      pembahasan: row[9] || '',
+      created: row[10] ? formatDate(row[10]) : ''
+    };
+  }
+  
+  return result;
+}
+
+function saveDraft(data) {
+  const sheet = getSheet('Draft', [
+    'Tanggal', 'Soal', 'Gambar', 'OpsiA', 'OpsiB', 'OpsiC', 'OpsiD', 'OpsiE', 
+    'Kunci', 'Pembahasan', 'Created'
+  ]);
+  
+  const tanggal = data.tanggal;
+  const s = data.data;
+  
+  const dateCol = sheet.getRange(2, 1, Math.max(sheet.getLastRow() - 1, 1), 1).getValues().flat();
+  const rowIndex = dateCol.findIndex(d => formatDate(d) === tanggal);
+  
+  const rowData = [
+    tanggal,
+    s.soal || '',
+    s.gambar || '',
+    s.opsi?.A || '',
+    s.opsi?.B || '',
+    s.opsi?.C || '',
+    s.opsi?.D || '',
+    s.opsi?.E || '',
+    s.kunci || '',
+    s.pembahasan || '',
+    new Date()
+  ];
+  
+  if (rowIndex >= 0) {
+    sheet.getRange(rowIndex + 2, 1, 1, 11).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
+  
+  return { success: true, message: 'Draft berhasil disimpan' };
+}
+
+function deleteDraft(tanggal) {
+  const sheet = getSheet('Draft', [
+    'Tanggal', 'Soal', 'Gambar', 'OpsiA', 'OpsiB', 'OpsiC', 'OpsiD', 'OpsiE', 
+    'Kunci', 'Pembahasan', 'Created'
+  ]);
+  
+  if (sheet.getLastRow() <= 1) return { success: true };
+  
+  const dateCol = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues().flat();
+  const rowIndex = dateCol.findIndex(d => formatDate(d) === tanggal);
+  
+  if (rowIndex >= 0) {
+    sheet.deleteRow(rowIndex + 2);
+  }
+  
+  return { success: true, message: 'Draft berhasil dihapus' };
+}
+
+function publishFromDraft(tanggal) {
+  const drafts = getAllDraft();
+  
+  if (!drafts[tanggal]) {
+    return { success: false, message: 'Draft tidak ditemukan' };
+  }
+  
+  // Save to Soal
+  saveSoal({ tanggal: tanggal, data: drafts[tanggal] });
+  
+  return { success: true, message: 'Draft berhasil dipublikasikan' };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GURU - INFO MANAGEMENT
+// ═══════════════════════════════════════════════════════════
+
+function getInfo() {
+  const sheet = getSheet('Info', ['Judul', 'Isi', 'Updated']);
+  
+  if (sheet.getLastRow() <= 1) return null;
+  
+  const data = sheet.getRange(2, 1, 1, 2).getValues()[0];
+  
+  if (!data[0]) return null;
+  
+  return {
+    judul: data[0],
+    isi: data[1]
+  };
+}
+
+function saveInfo(judul, isi) {
+  const sheet = getSheet('Info', ['Judul', 'Isi', 'Updated']);
+  
+  const rowData = [judul, isi, new Date()];
+  
+  if (sheet.getLastRow() > 1) {
+    sheet.getRange(2, 1, 1, 3).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
+  
+  return { success: true, message: 'Informasi berhasil disimpan' };
+}
+
+function deleteInfo() {
+  const sheet = getSheet('Info', ['Judul', 'Isi', 'Updated']);
+  
+  if (sheet.getLastRow() > 1) {
+    sheet.deleteRows(2, sheet.getLastRow() - 1);
+  }
+  
+  return { success: true, message: 'Informasi berhasil dihapus' };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  SISWA - SUBMIT JAWABAN (SEPERTI GOOGLE FORM)
+// ═══════════════════════════════════════════════════════════
+
+function submitJawaban(data) {
+  const nama = data.nama;
+  const tanggal = data.tanggal;
+  const jawaban = data.jawaban;
+  const waktuPengerjaan = data.waktuPengerjaan || 0;
+  
+  // Get soal untuk validasi
+  const allSoal = getAllSoal();
+  const soal = allSoal[tanggal];
+  
+  if (!soal) {
+    return { success: false, message: 'Soal tidak ditemukan' };
+  }
+  
+  // Check sudah pernah kerjakan atau belum
+  if (checkSudahKerjakan(nama, tanggal).sudah) {
+    return { success: false, message: 'Anda sudah mengerjakan soal ini' };
+  }
+  
+  // Hitung nilai
+  const benar = jawaban.toUpperCase() === soal.kunci.toUpperCase();
+  const nilai = benar ? 100 : 0;
+  
+  // Get/Update profil siswa
+  const profil = getProfilSiswa(nama);
+  
+  // Update streak
+  const today = getTodayDate();
+  if (profil.lastDate) {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = formatDate(yesterday);
+    
+    if (profil.lastDate === yesterdayStr) {
+      profil.streak++;
+    } else if (profil.lastDate !== today) {
+      profil.streak = 1;
+    }
+  } else {
+    profil.streak = 1;
+  }
+  profil.lastDate = today;
+  
+  // Hitung poin
+  let poin = benar ? 100 : 25;
+  
+  // Bonus streak
+  if (profil.streak >= 7) {
+    poin += 50;
+  } else if (profil.streak >= 3) {
+    poin += 20;
+  }
+  
+  profil.poin += poin;
+  profil.totalSoal = (profil.totalSoal || 0) + 1;
+  profil.benar = (profil.benar || 0) + (benar ? 1 : 0);
+  
+  // Save profil
+  saveProfilSiswa(nama, profil);
+  
+  // Save riwayat
+  saveRiwayat({
+    nama: nama,
+    tanggal: tanggal,
+    jawaban: jawaban,
+    kunci: soal.kunci,
+    benar: benar,
+    nilai: nilai,
+    poin: poin,
+    streak: profil.streak,
+    waktuPengerjaan: waktuPengerjaan
+  });
+  
+  return {
+    success: true,
+    message: 'Jawaban berhasil disimpan',
+    result: {
+      benar: benar,
+      nilai: nilai,
+      poin: poin,
+      streak: profil.streak,
+      totalPoin: profil.poin,
+      kunci: soal.kunci,
+      pembahasan: soal.pembahasan
+    }
+  };
+}
+
+function checkSudahKerjakan(nama, tanggal) {
+  const sheet = getSheet('Riwayat', [
+    'Timestamp', 'Nama', 'Tanggal', 'Jawaban', 'Kunci', 'Benar', 
+    'Nilai', 'Poin', 'Streak', 'WaktuPengerjaan'
+  ]);
+  
+  if (sheet.getLastRow() <= 1) return { sudah: false };
+  
+  const data = sheet.getDataRange().getValues();
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (row[1] === nama && formatDate(row[2]) === tanggal) {
+      return { sudah: true };
+    }
+  }
+  
+  return { sudah: false };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  PROFIL SISWA
+// ═══════════════════════════════════════════════════════════
+
+function getProfilSiswa(nama) {
+  const sheet = getSheet('Profil', [
+    'Nama', 'Poin', 'Streak', 'LastDate', 'TotalSoal', 'Benar', 'Updated'
+  ]);
+  
+  if (sheet.getLastRow() <= 1) {
+    return { poin: 0, streak: 0, lastDate: null, totalSoal: 0, benar: 0 };
+  }
+  
+  const data = sheet.getDataRange().getValues();
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (row[0] === nama) {
+      return {
+        poin: row[1] || 0,
+        streak: row[2] || 0,
+        lastDate: row[3] ? formatDate(row[3]) : null,
+        totalSoal: row[4] || 0,
+        benar: row[5] || 0
+      };
+    }
+  }
+  
+  return { poin: 0, streak: 0, lastDate: null, totalSoal: 0, benar: 0 };
+}
+
+function saveProfilSiswa(nama, profil) {
+  const sheet = getSheet('Profil', [
+    'Nama', 'Poin', 'Streak', 'LastDate', 'TotalSoal', 'Benar', 'Updated'
+  ]);
+  
+  const nameCol = sheet.getRange(2, 1, Math.max(sheet.getLastRow() - 1, 1), 1).getValues().flat();
+  const rowIndex = nameCol.indexOf(nama);
+  
+  const rowData = [
+    nama,
+    profil.poin,
+    profil.streak,
+    profil.lastDate || '',
+    profil.totalSoal,
+    profil.benar,
+    new Date()
+  ];
+  
+  if (rowIndex >= 0) {
+    sheet.getRange(rowIndex + 2, 1, 1, 7).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  RIWAYAT & PERINGKAT
+// ═══════════════════════════════════════════════════════════
+
+function saveRiwayat(data) {
+  const sheet = getSheet('Riwayat', [
+    'Timestamp', 'Nama', 'Tanggal', 'Jawaban', 'Kunci', 'Benar', 
+    'Nilai', 'Poin', 'Streak', 'WaktuPengerjaan'
+  ]);
+  
+  sheet.appendRow([
+    new Date(),
+    data.nama,
+    data.tanggal,
+    data.jawaban,
+    data.kunci,
+    data.benar ? 'YA' : 'TIDAK',
+    data.nilai,
+    data.poin,
+    data.streak,
+    data.waktuPengerjaan
+  ]);
+}
+
+function getRiwayat(nama) {
+  const sheet = getSheet('Riwayat', [
+    'Timestamp', 'Nama', 'Tanggal', 'Jawaban', 'Kunci', 'Benar', 
+    'Nilai', 'Poin', 'Streak', 'WaktuPengerjaan'
+  ]);
+  
+  if (sheet.getLastRow() <= 1) return [];
+  
+  const data = sheet.getDataRange().getValues();
+  const result = [];
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (nama && row[1] !== nama) continue;
+    
+    result.push({
+      timestamp: row[0] ? formatDate(row[0]) : '',
+      nama: row[1],
+      tanggal: formatDate(row[2]),
+      jawaban: row[3],
+      kunci: row[4],
+      benar: row[5] === 'YA',
+      nilai: row[6],
+      poin: row[7],
+      streak: row[8],
+      waktuPengerjaan: row[9]
+    });
+  }
+  
+  return result.reverse(); // Latest first
+}
+
+function getAllRiwayat() {
+  return getRiwayat(null);
+}
+
+function getPeringkat(limit = 10) {
+  const sheet = getSheet('Profil', [
+    'Nama', 'Poin', 'Streak', 'LastDate', 'TotalSoal', 'Benar', 'Updated'
+  ]);
+  
+  if (sheet.getLastRow() <= 1) return [];
+  
+  const data = sheet.getDataRange().getValues();
+  const result = [];
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (!row[0]) continue;
+    
+    result.push({
+      nama: row[0],
+      poin: row[1] || 0,
+      streak: row[2] || 0,
+      totalSoal: row[4] || 0,
+      benar: row[5] || 0,
+      akurasi: row[4] > 0 ? Math.round((row[5] / row[4]) * 100) : 0
+    });
+  }
+  
+  // Sort by poin descending
+  result.sort((a, b) => b.poin - a.poin);
+  
+  return result.slice(0, limit);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  RESET DATA
+// ═══════════════════════════════════════════════════════════
+
+function resetData() {
+  const sheetsToReset = ['Riwayat', 'Profil'];
+  
+  sheetsToReset.forEach(sheetName => {
+    const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(sheetName);
+    if (sheet && sheet.getLastRow() > 1) {
+      sheet.deleteRows(2, sheet.getLastRow() - 1);
+    }
+  });
+  
+  return { success: true, message: 'Data riwayat dan profil berhasil direset' };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  AUTO-CREATE TRIGGERS (Optional)
+// ═══════════════════════════════════════════════════════════
+
+function createDailyTrigger() {
+  // Hapus trigger lama
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(trigger => ScriptApp.deleteTrigger(trigger));
+  
+  // Buat trigger baru - jalan setiap hari jam 00:00
+  ScriptApp.newTrigger('resetStreakIfNeeded')
+    .timeBased()
+    .everyDays(1)
+    .atHour(0)
+    .create();
+}
+
+function resetStreakIfNeeded() {
+  // Function ini akan jalan otomatis setiap hari
+  // Bisa digunakan untuk reset streak siswa yang tidak aktif
+  const today = getTodayDate();
+  const sheet = getSheet('Profil', [
+    'Nama', 'Poin', 'Streak', 'LastDate', 'TotalSoal', 'Benar', 'Updated'
+  ]);
+  
+  if (sheet.getLastRow() <= 1) return;
+  
+  const data = sheet.getDataRange().getValues();
+  
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    const lastDate = row[3] ? formatDate(row[3]) : null;
+    
+    if (lastDate) {
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      const yesterdayStr = formatDate(yesterday);
+      
+      // Jika lastDate bukan kemarin dan bukan hari ini, reset streak
+      if (lastDate !== yesterdayStr && lastDate !== today) {
+        sheet.getRange(i + 1, 3).setValue(0); // Reset streak column
+      }
+    }
+  }
+}
